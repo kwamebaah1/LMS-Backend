@@ -20,10 +20,26 @@ export async function getBooks(req: Request, res: Response) {
 }
 
 export async function getBookById(req: Request, res: Response) {
-  const id = Number(req.params.id);
-  const book = await prisma.book.findUnique({ where: { id } });
-  if (!book) return res.status(404).json({ error: 'Book not found' });
-  res.json(book);
+  try {
+    const id = Number(req.params.id);
+
+    if (isNaN(id)) {
+      return res.status(400).json({ error: "Invalid book ID" });
+    }
+
+    const book = await prisma.book.findUnique({
+      where: { id },
+    });
+
+    if (!book) {
+      return res.status(404).json({ error: "Book not found" });
+    }
+
+    res.json(book);
+  } catch (error) {
+    console.error("Failed to fetch book:", error);
+    res.status(500).json({ error: "Failed to fetch book" });
+  }
 }
 
 export async function updateBook(req: Request, res: Response) {
@@ -125,48 +141,55 @@ export async function getUserBorrowedBooks(req: Request, res: Response) {
 // Add function to return a book
 export async function returnBook(req: Request, res: Response) {
   const borrowRecordId = Number(req.params.id);
-  const userId = (req as any).user.userId;
 
-  // Find the borrow record
-  const borrowRecord = await prisma.borrowRecord.findFirst({
-    where: {
-      id: borrowRecordId,
-      userId: userId,
-      returnedAt: null // Only active borrows
-    },
-    include: {
-      book: true
-    }
+  const borrowRecord = await prisma.borrowRecord.findUnique({
+    where: { id: borrowRecordId },
+    include: { book: true },
   });
 
-  if (!borrowRecord) {
-    return res.status(404).json({ error: 'Borrow record not found or already returned' });
+  if (!borrowRecord || borrowRecord.returnedAt) {
+    return res.status(404).json({ error: "Borrow record not found or already returned" });
   }
 
+  const updatedRecord = await prisma.borrowRecord.update({
+    where: { id: borrowRecordId },
+    data: {
+      returnedAt: new Date(),
+      book: { update: { available: { increment: 1 } } },
+    },
+    include: { book: true },
+  });
+
+  return res.json({ message: "Book returned successfully", book: updatedRecord.book });
+}
+
+// Get all borrowed books
+export async function getAllBorrowedBooks(req: Request, res: Response) {
   try {
-    // Use transaction to ensure both operations succeed or fail together
-    const result = await prisma.$transaction(async (tx) => {
-      // Increment available copies
-      const updatedBook = await tx.book.update({
-        where: { id: borrowRecord.bookId },
-        data: { available: { increment: 1 } }
-      });
-
-      // Mark borrow record as returned
-      const returnedRecord = await tx.borrowRecord.update({
-        where: { id: borrowRecordId },
-        data: { returnedAt: new Date() },
-        include: {
-          book: true
+    const borrowRecords = await prisma.borrowRecord.findMany({
+      where: {
+        returnedAt: null
+      },
+      include: {
+        book: true,
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            role: true
+          }
         }
-      });
-
-      return { book: updatedBook, borrowRecord: returnedRecord };
+      },
+      orderBy: {
+        borrowedAt: 'desc'
+      }
     });
 
-    res.json({ message: 'Book returned successfully', book: result.book });
+    res.json(borrowRecords);
   } catch (error) {
-    console.error('Return transaction failed:', error);
-    res.status(500).json({ error: 'Failed to return book' });
+    console.error('Failed to fetch all borrowed books:', error);
+    res.status(500).json({ error: 'Failed to fetch borrowed books' });
   }
 }
